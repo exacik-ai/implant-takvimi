@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172554">
+<title>İmplant Takvimi</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f9;font-family:Arial,sans-serif;color:#1e293b}
+header{background:#172554;color:white;padding:20px;text-align:center}
+header h1{margin:0;font-size:23px}
+header p{font-size:12px;margin:8px 0 0}
+main{max-width:850px;margin:auto;padding:15px}
+.card{background:white;padding:20px;border-radius:15px;margin-bottom:15px;box-shadow:0 3px 12px #00000008}
+button,input,select{font:inherit;padding:12px;border-radius:8px;border:1px solid #cbd5e1}
+input,select{width:100%;margin:6px 0 12px}
+button{cursor:pointer;background:#fff;color:#172554}
+.primary{background:#172554;color:white;border:0}
+.danger{color:#b91c1c}
+.toolbar{display:flex;gap:6px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.toolbar input{flex:1;min-width:130px;margin:0}
+.grid{display:grid;grid-template-columns:52px 1fr 1fr;gap:5px}
+.heading{padding:12px;text-align:center;border-radius:8px;color:white;font-weight:bold}
+.slot{min-height:65px;border:1px solid #e2e8f0;border-radius:8px;text-align:center;font-size:13px;padding:6px}
+.free{background:#f8fafc;color:#64748b}
+.busy{color:white;font-weight:bold;border:0}
+.hour{align-self:center;font-size:13px}
+.hidden{display:none!important}
+label{font-size:13px;font-weight:bold}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.badge{color:white;padding:7px 12px;border-radius:20px;font-size:12px}
+.error{color:#b91c1c;font-size:14px}
+.usercard{border:1px solid #ddd;border-radius:10px;padding:12px;margin:10px 0}
+.usercard input[type=checkbox]{width:auto;margin:8px}
+.small{font-size:12px;color:#64748b}
+h2{font-size:19px}
+</style>
+</head>
+<body>
+<header>
+<h1>İMPLANT TAKVİMİ</h1>
+<p>Ortak ameliyat planlama sistemi</p>
+</header>
+<main>
+<section id="login" class="card">
+<h2>Giriş yap</h2>
+<form id="loginForm">
+<label>E-posta</label>
+<input id="email" type="email" required autocomplete="username">
+<label>Şifre</label>
+<input id="password" type="password" required autocomplete="current-password">
+<button class="primary" type="submit">Giriş yap</button>
+</form>
+<p id="loginError" class="error"></p>
+</section>
+
+<section id="app" class="hidden">
+<div class="card">
+<div class="toolbar">
+<strong id="username"></strong>
+<button id="logout">Çıkış</button>
+<button id="adminBtn" class="hidden">Yönetici</button>
+</div>
+<div id="legend" class="legend"></div>
+<div class="toolbar">
+<button id="prev">❮</button>
+<input type="date" id="date">
+<button id="next">❯</button>
+<button id="today">Bugün</button>
+</div>
+<div class="toolbar">
+<button id="daily">Günlük</button>
+<button id="weekly">Haftalık</button>
+<button id="add" class="primary">+ Randevu</button>
+<button id="refresh">Yenile</button>
+</div>
+<p id="appError" class="error"></p>
+<div id="calendar"></div>
+</div>
+
+<section id="editor" class="card hidden">
+<h2>Ameliyat randevusu</h2>
+<label>Hekim</label>
+<select id="doctor"></select>
+<label>Firma</label>
+<select id="company"></select>
+<label>Tarih</label>
+<input id="edate" type="date">
+<label>Başlangıç saati</label>
+<select id="start"></select>
+<label>Ameliyat süresi</label>
+<select id="duration"></select>
+<label>İmplant sayısı</label>
+<input id="count" type="number" min="1" max="12" value="1">
+<button id="save" class="primary">Kaydet</button>
+<button id="remove" class="danger">Sil</button>
+<button id="cancel">Vazgeç</button>
+<p id="editError" class="error"></p>
+</section>
+
+<section id="admin" class="card hidden">
+<h2>Yönetici paneli</h2>
+<button id="usersBtn">Kullanıcılar</button>
+<button id="historyBtn">İşlem geçmişi</button>
+<button id="closeAdmin">Kapat</button>
+<div id="adminContent"></div>
+</section>
+</section>
+</main>
+<script>
+const db = supabase.createClient(
+'https://vozvykacmlmthhdngfuq.supabase.co',
+'sb_publishable_kWIF7MMAkKEUy1uWvuu9cA_fqrMUVWF'
+);
+
+const $ = id => document.getElementById(id);
+let doctors=[],companies=[],events=[],permission=null;
+let editing=null,weekly=false,busy=false;
+let timer=null;
+
+const show=(id,on=true)=>$(id).classList.toggle('hidden',!on);
+const today=()=>new Intl.DateTimeFormat('sv-SE',{
+timeZone:'Europe/Istanbul'
+}).format(new Date());
+
+const time=t=>new Date(t).toLocaleTimeString('tr-TR',{
+timeZone:'Europe/Istanbul',hour:'2-digit',minute:'2-digit'
+});
+
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({
+'&':'&amp;','<':'&lt;','>':'&gt;',
+'"':'&quot;',"'":'&#39;'
+}[c]));
+
+const can=p=>permission?.active&&
+(permission.is_admin||(permission.can_view&&permission['can_'+p]));
+
+function shift(date,n){
+const d=new Date(date+'T12:00:00Z');
+d.setUTCDate(d.getUTCDate()+n);
+return d.toISOString().slice(0,10);
+}
+
+function errorMessage(e){
+return e.code==='23P01'
+?'Hekim veya firma için çakışan randevu var.'
+:e.message;
+}
+
+$('date').value=today();
+
+$('loginForm').onsubmit=async e=>{
+e.preventDefault();
+$('loginError').textContent='';
+const {error}=await db.auth.signInWithPassword({
+email:$('email').value,
+password:$('password').value
+});
+if(error){
+$('loginError').textContent='Giriş başarısız: '+error.message;
+return;
+}
+$('password').value='';
+await init();
+};
+
+$('logout').onclick=async()=>{
+await db.auth.signOut();
+location.reload();
+};
+
+async function init(){
+const {data:{user}}=await db.auth.getUser();
+if(!user)return;
+
+const {data:p,error}=await db.from('user_permissions')
+.select('*').eq('user_id',user.id).maybeSingle();
+
+if(error||!p||!p.active||(!p.can_view&&!p.is_admin)){
+$('loginError').textContent='Hesabınız için erişim izni bulunmuyor.';
+await db.auth.signOut();
+return;
+}
+
+permission=p;
+$('username').textContent=p.display_name;
+show('login',false);
+show('app');
+show('adminBtn',p.is_admin);
+show('add',can('create'));
+
+const [d,c]=await Promise.all([
+db.from('doctors').select('*').eq('active',true).order('id'),
+db.from('companies').select('*').eq('active',true).order('id')
+]);
+
+if(d.error||c.error){
+$('appError').textContent='Tanımlar yüklenemedi.';
+return;
+}
+
+doctors=d.data;
+companies=c.data;
+
+$('legend').innerHTML=doctors.map(d=>
+`<span class="badge" style="background:${esc(d.color)}">${esc(d.initials)}</span>`
+).join('');
+
+$('doctor').innerHTML=doctors.map(d=>
+`<option value="${d.id}">${esc(d.initials)}</option>`
+).join('');
+
+$('company').innerHTML=companies.map(c=>
+`<option value="${c.id}">${esc(c.name)}</option>`
+).join('');
+
+$('start').innerHTML=Array.from({length:8},(_,i)=>
+`<option value="${i+9}">${i+9}:00</option>`
+).join('');
+
+$('duration').innerHTML=Array.from({length:16},(_,i)=>
+`<option value="${(i+1)*30}">${(i+1)*30} dakika</option>`
+).join('');
+
+await load();
+clearInterval(timer);
+timer=setInterval(load,15000);
+}
+
+async function load(){
+if(busy||!permission)return;
+busy=true;
+try{
+const date=$('date').value;
+const end=shift(date,weekly?7:1);
+const {data,error}=await db.from('appointments')
+.select('*')
+.lt('start_at',end+'T00:00:00+03:00')
+.gt('end_at',date+'T00:00:00+03:00')
+.order('start_at');
+
+if(error)throw error;
+events=data;
+$('appError').textContent='';
+render();
+}catch(e){
+$('appError').textContent=errorMessage(e);
+}finally{busy=false;}
+}
+
+function render(){
+let html='';
+for(let day=0;day<(weekly?7:1);day++){
+const date=shift($('date').value,day);
+if(weekly)html+=`<h2>${esc(new Date(date+'T12:00:00').toLocaleDateString('tr-TR',{
+weekday:'long',day:'numeric',month:'long'
+}))}</h2>`;
+
+html+='<div class="grid"><div></div>';
+companies.forEach(c=>{
+html+=`<div class="heading" style="background:${esc(c.color)}">${esc(c.name)}</div>`;
+});
+
+for(let h=9;h<17;h++){
+html+=`<div class="hour">${h}:00</div>`;
+const start=new Date(date+'T'+String(h).padStart(2,'0')+':00:00+03:00').getTime();
+const end=start+3600000;
+
+companies.forEach(c=>{
+const e=events.find(e=>e.company_id===c.id&&
+new Date(e.start_at).getTime()<end&&
+new Date(e.end_at).getTime()>start);
+
+if(e){
+const d=doctors.find(d=>d.id===e.doctor_id);
+html+=`<button class="slot busy" style="background:${esc(d?.color||'#64748b')}" data-event="${esc(e.id)}">${esc(d?.initials||'?')}<br>${time(e.start_at)}–${time(e.end_at)}<br>${e.implant_count} implant</button>`;
+}else{
+html+=`<button class="slot free" data-date="${date}" data-hour="${h}" data-company="${c.id}">Müsait${can('create')?' +':''}</button>`;
+}
+});
+}
+html+='</div>';
+}
+
+$('calendar').innerHTML=html;
+document.querySelectorAll('[data-event]').forEach(b=>{
+b.onclick=()=>openEditor(events.find(e=>e.id===b.dataset.event));
+});
+document.querySelectorAll('[data-hour]').forEach(b=>{
+b.onclick=()=>{
+if(can('create'))openEditor(null,b.dataset.date,+b.dataset.hour,+b.dataset.company);
+};
+});
+}
+
+function openEditor(e,date=$('date').value,h=9,c=companies[0]?.id){
+editing=e||null;
+$('edate').value=e?new Intl.DateTimeFormat('sv-SE',{
+timeZone:'Europe/Istanbul'
+}).format(new Date(e.start_at)):date;
+
+$('doctor').value=e?e.doctor_id:doctors[0]?.id;
+$('company').value=e?e.company_id:c;
+$('start').value=e?Number(time(e.start_at).split(':')[0]):h;
+$('duration').value=e?(new Date(e.end_at)-new Date(e.start_at))/60000:60;
+$('count').value=e?e.implant_count:1;
+$('editError').textContent='';
+show('save',e?can('edit'):can('create'));
+show('remove',!!e&&can('delete'));
+show('editor');
+$('editor').scrollIntoView({behavior:'smooth'});
+}
+
+$('add').onclick=()=>openEditor(null);
+$('cancel').onclick=()=>show('editor',false);
+
+$('save').onclick=async()=>{
+const h=+$('start').value;
+const duration=+$('duration').value;
+const count=+$('count').value;
+const date=$('edate').value;
+
+if(!date||!Number.isInteger(count)||count<1||count>12||
+!duration||h*60+duration>1020){
+$('editError').textContent='Tarih, süre ve implant sayısını kontrol edin. Mesai 17:00’de bitiyor.';
+return;
+}
+
+const start=new Date(date+'T'+String(h).padStart(2,'0')+':00:00+03:00');
+$('save').disabled=true;
+
+try{
+const {error}=await db.rpc('save_appointment',{
+p_id:editing?.id||null,
+p_doctor_id:+$('doctor').value,
+p_company_id:+$('company').value,
+p_start_at:start.toISOString(),
+p_end_at:new Date(start.getTime()+duration*60000).toISOString(),
+p_implant_count:count
+});
+if(error)throw error;
+show('editor',false);
+$('date').value=date;
+await load();
+}catch(e){
+$('editError').textContent=errorMessage(e);
+}finally{$('save').disabled=false;}
+};
+
+$('remove').onclick=async()=>{
+if(!editing||!confirm('Randevu silinsin mi?'))return;
+const {error}=await db.rpc('delete_appointment',{p_id:editing.id});
+if(error){
+$('editError').textContent=errorMessage(error);
+return;
+}
+show('editor',false);
+await load();
+};
+
+$('prev').onclick=()=>{
+$('date').value=shift($('date').value,weekly?-7:-1);
+load();
+};
+$('next').onclick=()=>{
+$('date').value=shift($('date').value,weekly?7:1);
+load();
+};
+$('today').onclick=()=>{$('date').value=today();load();};
+$('date').onchange=load;
+$('daily').onclick=()=>{weekly=false;load();};
+$('weekly').onclick=()=>{weekly=true;load();};
+$('refresh').onclick=load;
+
+$('adminBtn').onclick=()=>{show('admin');listUsers();};
+$('closeAdmin').onclick=()=>show('admin',false);
+$('usersBtn').onclick=listUsers;
+$('historyBtn').onclick=history;
+
+async function listUsers(){
+const box=$('adminContent');
+box.textContent='Yükleniyor...';
+const {data,error}=await db.rpc('list_users');
+if(error){box.textContent=error.message;return;}
+
+box.innerHTML=data.map(u=>`
+<div class="usercard" data-user="${esc(u.user_id)}">
+<strong>${esc(u.email)}</strong>
+${u.is_admin?'<p>Yönetici</p>':`
+<input class="name" value="${esc(u.display_name)}" placeholder="Kullanıcı adı">
+${[['active','Aktif'],['can_view','Görüntüleme'],['can_create','Ekleme'],['can_edit','Düzenleme'],['can_delete','Silme']].map(([k,l])=>
+`<label><input type="checkbox" class="${k}" ${u[k]?'checked':''}>${l}</label><br>`
+).join('')}
+<button class="primary update">Yetkileri kaydet</button>
+`}
+</div>`).join('');
+
+box.querySelectorAll('.update').forEach(b=>{
+b.onclick=async()=>{
+const card=b.closest('.usercard');
+const checked=k=>card.querySelector('.'+k).checked;
+const {error}=await db.rpc('set_user_permissions',{
+p_user_id:card.dataset.user,
+p_display_name:card.querySelector('.name').value,
+p_can_view:checked('can_view'),
+p_can_create:checked('can_create'),
+p_can_edit:checked('can_edit'),
+p_can_delete:checked('can_delete'),
+p_active:checked('active')
+});
+alert(error?error.message:'Yetkiler kaydedildi.');
+};
+});
+}
+
+async function history(){
+const box=$('adminContent');
+box.textContent='Yükleniyor...';
+const {data,error}=await db.from('appointment_history')
+.select('*').order('changed_at',{ascending:false}).limit(100);
+if(error){box.textContent=error.message;return;}
+
+const actions={CREATE:'Oluşturuldu',UPDATE:'Düzenlendi',DELETE:'Silindi',RESTORE:'Geri yüklendi'};
+
+box.innerHTML=data.map(e=>`
+<div class="usercard">
+<strong>${esc(actions[e.action]||e.action)}</strong>
+<p>${esc(new Date(e.changed_at).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'}))}</p>
+<p class="small">${esc(e.changed_by)}</p>
+${e.action==='DELETE'?`<button data-restore="${esc(e.appointment_id)}">Geri yükle</button>`:''}
+</div>`).join('')||'Henüz işlem yok.';
+
+box.querySelectorAll('[data-restore]').forEach(b=>{
+b.onclick=async()=>{
+if(!confirm('Randevu geri yüklensin mi?'))return;
+const {error}=await db.rpc('restore_appointment',{
+p_id:b.dataset.restore
+});
+alert(error?errorMessage(error):'Randevu geri yüklendi.');
+await history();
+await load();
+};
+});
+}
+
+init();
+</script>
+</body>
+</html>
