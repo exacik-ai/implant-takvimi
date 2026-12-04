@@ -24,6 +24,7 @@ button{cursor:pointer;background:#fff;color:#172554}
 .grid{display:grid;grid-template-columns:52px 1fr 1fr;gap:5px}
 .heading{padding:12px;text-align:center;border-radius:8px;color:white;font-weight:bold}
 .slot{min-height:65px;border:1px solid #e2e8f0;border-radius:8px;text-align:center;font-size:13px;padding:6px}
+.slotstack{display:flex;flex-direction:column;gap:5px;min-width:0}.slotstack button{width:100%}.helperlabel{display:block;margin:10px 0 16px}.helperlabel input{width:auto;margin:0 8px 0 0}
 .free{background:#f8fafc;color:#64748b}
 .busy{color:white;font-weight:bold;border:0}
 .hour{align-self:center;font-size:13px}
@@ -94,6 +95,7 @@ h2{font-size:19px}
 <select id="duration"></select>
 <label>İmplant sayısı</label>
 <input id="count" type="number" min="1" max="12" value="1">
+<label id="helperRow" class="helperlabel hidden"><input id="helper" type="checkbox">Yardımcı asistan teyit edildi</label>
 <button id="save" class="primary">Kaydet</button>
 <button id="remove" class="danger">Sil</button>
 <button id="cancel">Vazgeç</button>
@@ -269,13 +271,18 @@ const start=new Date(date+'T'+String(h).padStart(2,'0')+':00:00+03:00').getTime(
 const end=start+3600000;
 
 companies.forEach(c=>{
-const e=events.find(e=>e.company_id===c.id&&
+const matches=events.filter(e=>e.company_id===c.id&&
 new Date(e.start_at).getTime()<end&&
 new Date(e.end_at).getTime()>start);
 
-if(e){
+if(matches.length){
+ html+='<div class="slotstack">';
+ for(const e of matches){
 const d=doctors.find(d=>d.id===e.doctor_id);
-html+=`<button class="slot busy" style="background:${esc(d?.color||'#64748b')}" data-event="${esc(e.id)}">${esc(d?.initials||'?')}<br>${time(e.start_at)}–${time(e.end_at)}<br>${e.implant_count} implant</button>`;
+html+=`<button class="slot busy" style="background:${esc(d?.color||'#64748b')}" data-event="${esc(e.id)}">${esc(d?.initials||'?')}${e.helper_assistant?' ★':''}<br>${time(e.start_at)}–${time(e.end_at)}<br>${e.implant_count} implant</button>`;
+ }
+ if(can('create')&&can('use_helper')&&!matches.some(e=>e.helper_assistant))html+=`<button class="slot free" data-date="${date}" data-hour="${h}" data-company="${c.id}" data-helper="1">+ Yardımcı asistan</button>`;
+ html+='</div>';
 }else{
 html+=`<button class="slot free" data-date="${date}" data-hour="${h}" data-company="${c.id}">Müsait${can('create')?' +':''}</button>`;
 }
@@ -290,12 +297,12 @@ b.onclick=()=>openEditor(events.find(e=>e.id===b.dataset.event));
 });
 document.querySelectorAll('[data-hour]').forEach(b=>{
 b.onclick=()=>{
-if(can('create'))openEditor(null,b.dataset.date,+b.dataset.hour,+b.dataset.company);
+if(can('create'))openEditor(null,b.dataset.date,+b.dataset.hour,+b.dataset.company,b.dataset.helper==='1');
 };
 });
 }
 
-function openEditor(e,date=$('date').value,h=9,c=companies[0]?.id){
+function openEditor(e,date=$('date').value,h=9,c=companies[0]?.id,helper=false){
 editing=e||null;
 $('edate').value=e?new Intl.DateTimeFormat('sv-SE',{
 timeZone:'Europe/Istanbul'
@@ -307,7 +314,10 @@ $('start').value=e?Number(time(e.start_at).split(':')[0]):h;
 $('duration').value=e?(new Date(e.end_at)-new Date(e.start_at))/60000:60;
 $('count').value=e?e.implant_count:1;
 $('editError').textContent='';
-show('save',e?can('edit'):can('create'));
+$('helper').checked=e?!!e.helper_assistant:helper;
+ $('helper').disabled=!can('use_helper');
+ show('helperRow',can('use_helper')||!!e?.helper_assistant);
+ show('save',e?can('edit')&&(!e.helper_assistant||can('use_helper')):can('create'));
 show('remove',!!e&&can('delete'));
 show('editor');
 $('editor').scrollIntoView({behavior:'smooth'});
@@ -338,7 +348,8 @@ p_doctor_id:+$('doctor').value,
 p_company_id:+$('company').value,
 p_start_at:start.toISOString(),
 p_end_at:new Date(start.getTime()+duration*60000).toISOString(),
-p_implant_count:count
+p_implant_count:count,
+ p_helper_assistant:$('helper').checked
 });
 if(error)throw error;
 show('editor',false);
@@ -385,13 +396,17 @@ box.textContent='Yükleniyor...';
 const {data,error}=await db.rpc('list_users');
 if(error){box.textContent=error.message;return;}
 
-box.innerHTML=data.map(u=>`
+const helperResult=await db.from('user_permissions').select('user_id,can_use_helper');
+ if(helperResult.error){box.textContent=helperResult.error.message;return;}
+ const helperMap=new Map(helperResult.data.map(p=>[p.user_id,p.can_use_helper]));
+ if(data.some(u=>!helperMap.has(u.user_id))){box.textContent='Yardımcı asistan yetkileri okunamadı.';return;}
+ box.innerHTML=data.map(u=>`
 <div class="usercard" data-user="${esc(u.user_id)}">
 <strong>${esc(u.email)}</strong>
 ${u.is_admin?'<p>Yönetici</p>':`
 <input class="name" value="${esc(u.display_name)}" placeholder="Kullanıcı adı">
-${[['active','Aktif'],['can_view','Görüntüleme'],['can_create','Ekleme'],['can_edit','Düzenleme'],['can_delete','Silme']].map(([k,l])=>
-`<label><input type="checkbox" class="${k}" ${u[k]?'checked':''}>${l}</label><br>`
+${[['active','Aktif'],['can_view','Görüntüleme'],['can_create','Ekleme'],['can_edit','Düzenleme'],['can_delete','Silme'],['can_use_helper','Yardımcı asistan']].map(([k,l])=>
+`<label><input type="checkbox" class="${k}" ${(k==='can_use_helper'?helperMap.get(u.user_id):u[k])?'checked':''}>${l}</label><br>`
 ).join('')}
 <button class="primary update">Yetkileri kaydet</button>
 `}
@@ -410,7 +425,9 @@ p_can_edit:checked('can_edit'),
 p_can_delete:checked('can_delete'),
 p_active:checked('active')
 });
-alert(error?error.message:'Yetkiler kaydedildi.');
+if(error){alert(error.message);return;}
+ const helperSave=await db.rpc('set_helper_permission',{p_user_id:card.dataset.user,p_allowed:checked('can_use_helper')});
+ alert(helperSave.error?'Temel yetkiler kaydedildi; yardımcı asistan yetkisi kaydedilemedi: '+helperSave.error.message:'Yetkiler kaydedildi.');
 };
 });
 }
