@@ -52,13 +52,27 @@ h2{font-size:19px}
 <section id="login" class="card">
 <h2>Giriş yap</h2>
 <form id="loginForm">
-<label>E-posta</label>
-<input id="email" type="email" required autocomplete="username">
-<label>Şifre</label>
+<label for="email">E-posta veya kullanıcı adı</label>
+<input id="email" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false">
+<label for="password">Şifre</label>
 <input id="password" type="password" required autocomplete="current-password">
 <button class="primary" type="submit">Giriş yap</button>
 </form>
-<p id="loginError" class="error"></p>
+<p id="loginError" class="error" role="alert"></p>
+<button id="registerToggle" class="hidden" type="button" aria-expanded="false" aria-controls="registerForm">Kayıt ol</button>
+<form id="registerForm" class="hidden">
+<h2>Kayıt ol</h2>
+<label for="registerName">Ad soyad</label>
+<input id="registerName" required maxlength="80" autocomplete="name">
+<label for="registerUsername">Kullanıcı adı</label>
+<input id="registerUsername" required minlength="3" maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="usernameHint">
+<p id="usernameHint" class="small">3–32 karakter. İngilizce harf, rakam, nokta, alt çizgi veya tire kullanın. İlk karakter harf ya da rakam olmalı.</p>
+<label for="registerPassword">Şifre</label>
+<input id="registerPassword" type="password" required minlength="8" autocomplete="new-password">
+<button id="registerSubmit" class="primary" type="submit">Kayıt isteği gönder</button>
+<p id="registerError" class="error" role="alert"></p>
+</form>
+<p id="registerStatus" role="status"></p>
 </section>
 
 <section id="app" class="hidden">
@@ -125,6 +139,12 @@ const $ = id => document.getElementById(id);
 let doctors=[],companies=[],events=[],permission=null;
 let editing=null,weekly=false,busy=false;
 let timer=null;
+const registrationEnabled=false;
+const usernameDomain='users.implant-calendar.invalid';
+const usernamePattern=/^[a-z0-9][a-z0-9._-]{2,31}$/;
+const usernameEmail=name=>name+'@'+usernameDomain;
+const usernameFromEmail=email=>email?.endsWith('@'+usernameDomain)
+?email.slice(0,-usernameDomain.length-1):null;
 
 const show=(id,on=true)=>$(id).classList.toggle('hidden',!on);
 const today=()=>new Intl.DateTimeFormat('sv-SE',{
@@ -160,8 +180,15 @@ $('date').value=today();
 $('loginForm').onsubmit=async e=>{
 e.preventDefault();
 $('loginError').textContent='';
+$('registerStatus').textContent='';
+const identifier=$('email').value.trim();
+const name=identifier.toLowerCase();
+if(!identifier.includes('@')&&!usernamePattern.test(name)){
+$('loginError').textContent='Geçerli bir e-posta veya kullanıcı adı girin.';
+return;
+}
 const {error}=await db.auth.signInWithPassword({
-email:$('email').value,
+email:identifier.includes('@')?identifier:usernameEmail(name),
 password:$('password').value
 });
 if(error){
@@ -170,6 +197,57 @@ return;
 }
 $('password').value='';
 await init();
+};
+
+show('registerToggle',registrationEnabled);
+$('registerToggle').onclick=()=>{
+const open=$('registerForm').classList.contains('hidden');
+show('registerForm',open);
+$('registerToggle').setAttribute('aria-expanded',String(open));
+$('registerToggle').textContent=open?'Kayıt formunu kapat':'Kayıt ol';
+};
+
+$('registerForm').onsubmit=async e=>{
+e.preventDefault();
+if(!registrationEnabled||$('registerSubmit').disabled)return;
+$('registerError').textContent='';
+$('registerStatus').textContent='';
+const name=$('registerUsername').value.trim().toLowerCase();
+const displayName=$('registerName').value.trim();
+if(!displayName||!usernamePattern.test(name)){
+$('registerError').textContent='Ad soyad ve geçerli bir kullanıcı adı girin.';
+return;
+}
+$('registerSubmit').disabled=true;
+try{
+const {data,error}=await db.auth.signUp({
+email:usernameEmail(name),
+password:$('registerPassword').value,
+options:{data:{display_name:displayName}}
+});
+if(error){
+$('registerError').textContent=error.code==='user_already_exists'||error.code==='email_exists'
+?'Bu kullanıcı adı zaten kullanılıyor.':'Kayıt isteği gönderilemedi: '+error.message;
+return;
+}
+if(!data.session){
+$('registerError').textContent='Kayıt tamamlanamadı. Yöneticiyle iletişime geçin.';
+return;
+}
+const signOut=await db.auth.signOut({scope:'local'});
+if(signOut.error){
+$('registerError').textContent='Oturum kapatılamadı. Sayfayı yenileyin.';
+return;
+}
+$('registerForm').reset();
+$('registerToggle').click();
+$('email').value=name;
+$('registerStatus').textContent='Kayıt isteğiniz alındı. Giriş için yönetici onayı gerekiyor.';
+}catch{
+$('registerError').textContent='Kayıt sırasında bağlantı hatası oluştu.';
+}finally{
+$('registerSubmit').disabled=false;
+}
 };
 
 $('logout').onclick=async()=>{
@@ -185,7 +263,9 @@ const {data:p,error}=await db.from('user_permissions')
 .select('*').eq('user_id',user.id).maybeSingle();
 
 if(error||!p||!p.active||(!p.can_view&&!p.is_admin)){
-$('loginError').textContent='Hesabınız için erişim izni bulunmuyor.';
+$('loginError').textContent=error?'Hesap yetkileri okunamadı. Tekrar deneyin.'
+:usernameFromEmail(user.email)&&(!p||!p.active)?'Hesabınız yönetici onayı bekliyor veya pasif durumda.'
+:'Hesabınız için erişim izni bulunmuyor.';
 await db.auth.signOut();
 return;
 }
@@ -397,41 +477,50 @@ $('historyBtn').onclick=history;
 async function listUsers(){
 const box=$('adminContent');
 box.textContent='Yükleniyor...';
-const {data,error}=await db.rpc('list_users');
+const {data,error}=await db.rpc('implant_list_users');
 if(error){box.textContent=error.message;return;}
 
-const helperResult=await db.from('user_permissions').select('user_id,can_use_helper');
- if(helperResult.error){box.textContent=helperResult.error.message;return;}
- const helperMap=new Map(helperResult.data.map(p=>[p.user_id,p.can_use_helper]));
- if(data.some(u=>!helperMap.has(u.user_id))){box.textContent='Yardımcı asistan yetkileri okunamadı.';return;}
- box.innerHTML=data.map(u=>`
+box.innerHTML=data.map(u=>`
 <div class="usercard" data-user="${esc(u.user_id)}">
-<strong>${esc(u.email)}</strong>
+<strong>${esc(usernameFromEmail(u.email)??u.email??u.user_id)}</strong>
 ${u.is_admin?'<p>Yönetici</p>':`
-<input class="name" value="${esc(u.display_name)}" placeholder="Kullanıcı adı">
+${u.active?'':'<p class="small">Onay bekliyor veya pasif</p>'}
+<input class="name" value="${esc(u.display_name)}" aria-label="Görünen ad" placeholder="Görünen ad" maxlength="80">
 ${[['active','Aktif'],['can_view','Görüntüleme'],['can_create','Ekleme'],['can_edit','Düzenleme'],['can_delete','Silme'],['can_use_helper','Yardımcı asistan']].map(([k,l])=>
-`<label><input type="checkbox" class="${k}" ${(k==='can_use_helper'?helperMap.get(u.user_id):u[k])?'checked':''}>${l}</label><br>`
+`<label><input type="checkbox" class="${k}" ${u[k]?'checked':''}>${l}</label><br>`
 ).join('')}
 <button class="primary update">Yetkileri kaydet</button>
 `}
-</div>`).join('');
+</div>`).join('')||'Henüz kullanıcı yok.';
 
 box.querySelectorAll('.update').forEach(b=>{
 b.onclick=async()=>{
 const card=b.closest('.usercard');
 const checked=k=>card.querySelector('.'+k).checked;
-const {error}=await db.rpc('set_user_permissions',{
+b.disabled=true;
+try{
+const {error}=await db.rpc('implant_set_user_permissions',{
 p_user_id:card.dataset.user,
-p_display_name:card.querySelector('.name').value,
+p_display_name:card.querySelector('.name').value.trim(),
 p_can_view:checked('can_view'),
 p_can_create:checked('can_create'),
 p_can_edit:checked('can_edit'),
 p_can_delete:checked('can_delete'),
+p_can_use_helper:checked('can_use_helper'),
 p_active:checked('active')
 });
 if(error){alert(error.message);return;}
- const helperSave=await db.rpc('set_helper_permission',{p_user_id:card.dataset.user,p_allowed:checked('can_use_helper')});
- alert(helperSave.error?'Temel yetkiler kaydedildi; yardımcı asistan yetkisi kaydedilemedi: '+helperSave.error.message:'Yetkiler kaydedildi.');
+alert('Yetkiler kaydedildi.');
+card.querySelector('.small')?.classList.toggle('hidden',checked('active'));
+if(!checked('active')&&!card.querySelector('.small')){
+const status=document.createElement('p');
+status.className='small';
+status.textContent='Onay bekliyor veya pasif';
+card.querySelector('.name').before(status);
+}
+}finally{
+b.disabled=false;
+}
 };
 });
 }
